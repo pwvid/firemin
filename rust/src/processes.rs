@@ -29,8 +29,6 @@ pub struct ProcInfo {
     pub working_set: u64,
     /// Private bytes in bytes (0 when metrics were inaccessible).
     pub private_bytes: u64,
-    /// Whether we could open the process at all.
-    pub accessible: bool,
 }
 
 const INVALID_HANDLE: HANDLE = -1_isize as HANDLE;
@@ -75,7 +73,6 @@ fn enrich(mut p: ProcInfo) -> ProcInfo {
     if h.is_null() {
         return p;
     }
-    p.accessible = true;
     unsafe {
         // Image path.
         let mut buf = [0u16; 1024];

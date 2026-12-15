@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 pub struct DetectedBrowser {
     pub name: String,
     pub exe: PathBuf,
-    pub running: bool,
 }
 
 struct Known {
@@ -135,7 +134,6 @@ pub fn known_installed() -> Vec<DetectedBrowser> {
                         out.push(DetectedBrowser {
                             name: known.name.to_string(),
                             exe: candidate,
-                            running: false,
                         });
                     }
                 }
@@ -147,7 +145,7 @@ pub fn known_installed() -> Vec<DetectedBrowser> {
 
 /// Browsers recognisable from currently running processes, even when their
 /// install location is unusual (per-user, portable, MSIX, ...).
-pub fn from_running(procs: &[ProcInfo]) -> Vec<DetectedBrowser> {
+fn from_running(procs: &[ProcInfo]) -> Vec<DetectedBrowser> {
     let mut name_by_exe: HashMap<&str, &str> = HashMap::new();
     for known in KNOWN {
         name_by_exe.entry(known.exe).or_insert(known.name);
@@ -160,14 +158,10 @@ pub fn from_running(procs: &[ProcInfo]) -> Vec<DetectedBrowser> {
         let Some(name) = name_by_exe.get(exe_lc.as_str()) else {
             continue;
         };
-        by_path
-            .entry(norm)
-            .or_insert_with(|| DetectedBrowser {
-                name: name.to_string(),
-                exe: PathBuf::from(image),
-                running: true,
-            })
-            .running = true;
+        let _ = by_path.entry(norm).or_insert(DetectedBrowser {
+            name: name.to_string(),
+            exe: PathBuf::from(image),
+        });
     }
     by_path.into_values().collect()
 }
@@ -177,12 +171,10 @@ pub fn resolve_all(procs: &[ProcInfo]) -> Vec<DetectedBrowser> {
     let mut by_path: BTreeMap<String, DetectedBrowser> = BTreeMap::new();
     for b in known_installed().into_iter().chain(from_running(procs)) {
         let key = normalize_path(&b.exe.to_string_lossy());
-        let entry = by_path.entry(key).or_insert_with(|| DetectedBrowser {
-            name: b.name.clone(),
-            exe: b.exe.clone(),
-            running: b.running,
+        let _ = by_path.entry(key).or_insert(DetectedBrowser {
+            name: b.name,
+            exe: b.exe,
         });
-        entry.running = entry.running || b.running;
     }
     let mut v: Vec<DetectedBrowser> = by_path.into_values().collect();
     v.sort_by(|a, b| a.name.cmp(&b.name).then(a.exe.cmp(&b.exe)));
@@ -265,7 +257,6 @@ mod tests {
             image_path: path.map(|s| s.to_string()),
             working_set: 1024,
             private_bytes: 512,
-            accessible: true,
         }
     }
 
