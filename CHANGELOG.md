@@ -1,0 +1,65 @@
+# Changelog
+
+Semua perubahan penting proyek ini dicatat di file ini.
+Format mengikuti [Keep a Changelog](https://keepachangelog.com/), dan versi
+mengikuti [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-15
+
+Rilis pertama **rewrite Rust** dari Firemin lama (AutoIt, 2018). Tujuan sama
+seperti aslinya — menghemat RAM browser — tetapi sebagai aplikasi tray native
+yang ringan (binary ±0.7 MiB, working set sendiri ±8 MiB), tanpa runtime AutoIt
+dan tanpa framework berat (Electron/Tauri/WebView).
+
+### Added
+
+- **Core trimmer** (`rust/src/processes.rs`): snapshot seluruh proses via
+  Toolhelp `CreateToolhelp32Snapshot`, baca working set & private bytes per
+  proses (`GetProcessMemoryInfo`), dan trim via `EmptyWorkingSet`
+  (`PROCESS_SET_QUOTA`), meniru perilaku `_WinAPI_EmptyWorkingSet` versi lama.
+- **Auto-detect semua browser** (`rust/src/detect.rs`): Chrome, Edge, Firefox
+  (termasuk Developer Edition & Nightly), Chromium, Brave, Opera, Vivaldi,
+  Waterfox, LibreWolf, Zen — dideteksi dari lokasi install standar maupun dari
+  proses yang sedang berjalan, jadi browser yang dibuka belakangan ikut terpantau.
+- **Pengelompokan proses per profil**: seluruh proses turunan browser dihitung
+  sebagai satu total (memperbaiki undercount versi lama), dengan pengecualian
+  `crashpad_handler`, `googleupdate`, `msedgeupdate`, plus dukungan proses
+  extended dari config (default `plugin-container.exe`).
+- **CLI console** (`firemin-rs.exe`): `--list` (laporan RAM per browser + total),
+  `--once`, `--dry-run`, `--duration`, `--browser`, `--interval`, `--threshold`,
+  `--verbose`; loop foreground dengan Ctrl+C untuk berhenti.
+- **Aplikasi tray** (`firemin-tray.exe`, GUI subsystem tanpa window console):
+  ikon tray + menu (status RAM live, Pause, Trim now, Open config,
+  **Start with Windows**, Quit), klik dua kali ikon = trim sekarang. Loop trim
+  berjalan di worker thread terpisah dari message pump Windows.
+- **Single-instance guard**: mutex `Local\FireminRs.Tray` mencegah dua instance
+  tray berjalan bersamaan.
+- **Autostart per-user**: entri `HKCU\...\CurrentVersion\Run` dikelola dari menu
+  tray maupun CLI (`--autostart` / `--no-autostart`).
+- **Konfigurasi TOML** (`config.rs`, tanpa dependensi eksternal): interval &
+  threshold global, profil browser per item (dengan override threshold),
+  daftar proses extended. Default masuk akal untuk browser modern:
+  interval 1000 ms, threshold 256 MB.
+- **Import config legacy**: `--import-legacy Firemin.ini` membaca config versi
+  lama (BrowserPath, Boost, ReduceLimit, ExtendedProcs) dengan peringatan bila
+  threshold warisan terlalu kecil untuk browser sekarang.
+- **Penempatan config cerdas**: mode installed memakai
+  `%APPDATA%\Firemin\firemin.toml`; bila `firemin.toml` ada di samping exe,
+  mode portable dipakai otomatis.
+- **Installer Inno Setup 6** (`rust/installer/`): per-user tanpa UAC ke
+  `%LocalAppData%\Programs\Firemin`, ikon asli dari `Themes\Icons\Firemin.ico`,
+  shortcut Start Menu/desktop, task autostart, matikan proses yang berjalan saat
+  upgrade/uninstall, dan pertanyaan hapus settings saat uninstall — meniru
+  bentuk installer Firemin original. Script build `build-installer.ps1`.
+- **README** yang menjelaskan asal-usul proyek: rewrite Rust dari Firemin lama.
+
+### Notes
+
+- Belum ada auto-update dan halaman settings visual (config diedit via
+  `firemin.toml`; menu tray menyediakan *Open config*).
+- Installer/ exe belum ditandatangani digital — warning SmartScreen mungkin
+  muncul pada instalasi pertama.
+- Trim nyata teruji end-to-end pada proses contoh; terhadap Chrome yang sedang
+  berjalan mode yang terverifikasi adalah `--dry-run`/`--list`.
+- Build saat ini x64 (Windows 10+). Binary tray memakai `tray-icon` 0.21 /
+  `windows-sys` 0.59–0.60 agar bisa dibangun dengan toolchain GNU tanpa dlltool.
