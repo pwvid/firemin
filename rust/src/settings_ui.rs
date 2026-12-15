@@ -7,8 +7,9 @@
 //! instance at a time, and edits the shared live `Config` so changes take
 //! effect immediately without restarting the tray app.
 
-use crate::config::Config;
+use crate::config::{BrowserCfg, Config};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -73,6 +74,9 @@ struct WinState {
     threshold_edit: HWND,
     extended_edit: HWND,
     browser_checks: Vec<HWND>,
+    /// Config browsers plus any newly detected ones shown in the list.
+    /// Only written back to the shared config on Save.
+    browser_cfgs: Vec<BrowserCfg>,
     autostart_chk: HWND,
     updates_chk: HWND,
     pause_chk: HWND,
@@ -217,6 +221,7 @@ struct CmdCtx {
     threshold_edit: HWND,
     extended_edit: HWND,
     browser_checks: Vec<HWND>,
+    browser_cfgs: Vec<BrowserCfg>,
     autostart_chk: HWND,
     updates_chk: HWND,
     pause_chk: HWND,
@@ -234,6 +239,7 @@ fn snapshot_ctx() -> Option<CmdCtx> {
             threshold_edit: w.threshold_edit,
             extended_edit: w.extended_edit,
             browser_checks: w.browser_checks.clone(),
+            browser_cfgs: w.browser_cfgs.clone(),
             autostart_chk: w.autostart_chk,
             updates_chk: w.updates_chk,
             pause_chk: w.pause_chk,
@@ -295,6 +301,9 @@ fn handle_save(ctx: &CmdCtx) {
     };
     new_cfg.interval_ms = interval_ms;
     new_cfg.threshold_mb = threshold_mb;
+    // The shown list may include browsers detected just now (already
+    // enabled by default); adopt it wholesale, then apply the checkboxes.
+    new_cfg.browsers = ctx.browser_cfgs.clone();
     for (browser, chk) in new_cfg.browsers.iter_mut().zip(ctx.browser_checks.iter()) {
         browser.enabled = is_checked(*chk);
     }
@@ -365,6 +374,37 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+/// Merge freshly detected browsers into the configured list for display:
+/// existing entries keep their order and enabled state, detected browsers
+/// whose exe path is not configured yet are appended (enabled, i.e. checked
+/// by default). Returns the merged list and how many were added. Nothing is
+/// persisted here — the caller writes it back only on Save.
+fn merge_detected(
+    existing: &[BrowserCfg],
+    detected: &[crate::detect::DetectedBrowser],
+) -> (Vec<BrowserCfg>, usize) {
+    let mut out = existing.to_vec();
+    let mut seen: HashSet<String> = out
+        .iter()
+        .map(|b| crate::detect::normalize_path(&b.exe))
+        .collect();
+    let mut added = 0;
+    for d in detected {
+        let exe = d.exe.to_string_lossy().into_owned();
+        let key = crate::detect::normalize_path(&exe);
+        if seen.insert(key) {
+            out.push(BrowserCfg {
+                name: d.name.clone(),
+                exe,
+                enabled: true,
+                threshold_mb: None,
+            });
+            added += 1;
+        }
+    }
+    (out, added)
+}
+
 /// Open the settings window (or bring the existing one to the front).
 /// Must be called on the tray's main (message-pump) thread.
 pub fn open(
@@ -393,7 +433,13 @@ pub fn open(
         .lock()
         .map(|c| (*c).clone())
         .unwrap_or_else(|p| (*p.into_inner()).clone());
-    let n_browsers = snap.browsers.len();
+    // Re-scan every time the window opens so browsers installed (or started
+    // from an unusual location) after the config was written still show up
+    // in the list, checked by default. Merged into the shown list only;
+    // it reaches the config and the trim loop when the user clicks Save.
+    let detected = crate::detect::resolve_all(&crate::processes::snapshot());
+    let (shown_browsers, added_browsers) = merge_detected(&snap.browsers, &detected);
+    let n_browsers = shown_browsers.len();
     let browsers_h = 54 + (n_browsers.max(1) as i32) * 24;
     let browsers_y = 278;
     let updates_y = browsers_y + browsers_h + 14;
@@ -416,6 +462,7 @@ pub fn open(
         threshold_edit: null_hwnd(),
         extended_edit: null_hwnd(),
         browser_checks: Vec::new(),
+        browser_cfgs: Vec::new(),
         autostart_chk: null_hwnd(),
         updates_chk: null_hwnd(),
         pause_chk: null_hwnd(),
@@ -587,7 +634,7 @@ pub fn open(
         0,
     );
     let mut browser_checks: Vec<HWND> = Vec::new();
-    if snap.browsers.is_empty() {
+    if shown_browsers.is_empty() {
         control(
             "STATIC",
             "No browsers are configured yet - auto-detect is on.",
@@ -600,7 +647,7 @@ pub fn open(
             0,
         );
     } else {
-        for (i, b) in snap.browsers.iter().enumerate() {
+        for (i, b) in shown_browsers.iter().enumerate() {
             let label = if b.name.is_empty() { b.exe.as_str() } else { &b.name };
             let chk = control(
                 "BUTTON",
@@ -617,9 +664,14 @@ pub fn open(
             browser_checks.push(chk);
         }
     }
+    let browsers_hint = if added_browsers > 0 {
+        "New browser(s) detected above. Untick any you don't want."
+    } else {
+        "Untick all browsers to auto-detect every installed browser."
+    };
     control(
         "STATIC",
-        "Untick all browsers to auto-detect every installed browser.",
+        browsers_hint,
         child,
         32,
         browsers_y + browsers_h - 24,
@@ -721,6 +773,7 @@ pub fn open(
             w.threshold_edit = threshold_edit;
             w.extended_edit = extended_edit;
             w.browser_checks = browser_checks;
+            w.browser_cfgs = shown_browsers;
             w.autostart_chk = autostart_chk;
             w.updates_chk = updates_chk;
             w.pause_chk = pause_chk;
@@ -757,5 +810,35 @@ mod tests {
         assert_eq!(parse_secs("abc"), None);
         assert_eq!(parse_secs("0"), None);
         assert_eq!(parse_secs("99999"), None);
+    }
+
+    #[test]
+    fn merge_adds_only_new_browsers_checked() {
+        let existing = vec![BrowserCfg {
+            name: "Chrome".to_string(),
+            exe: r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+            enabled: false,
+            threshold_mb: Some(64),
+        }];
+        let detected = vec![
+            crate::detect::DetectedBrowser {
+                name: "Chrome".to_string(),
+                exe: PathBuf::from(r"c:\program files\google\chrome\application\CHROME.EXE"),
+            },
+            crate::detect::DetectedBrowser {
+                name: "Edge".to_string(),
+                exe: PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            },
+        ];
+        let (merged, added) = merge_detected(&existing, &detected);
+        assert_eq!(added, 1);
+        assert_eq!(merged.len(), 2);
+        // Existing entry untouched (still disabled, custom threshold kept).
+        assert!(!merged[0].enabled);
+        assert_eq!(merged[0].threshold_mb, Some(64));
+        // New detection appended, checked by default.
+        assert_eq!(merged[1].name, "Edge");
+        assert!(merged[1].enabled);
+        assert_eq!(merged[1].threshold_mb, None);
     }
 }

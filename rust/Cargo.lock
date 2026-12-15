@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "firemin-rs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "tray-icon",
  "windows-sys 0.59.0",

@@ -4,6 +4,25 @@ Semua perubahan penting proyek ini dicatat di file ini.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/), dan versi
 mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-15
+
+Daftar browser di halaman Settings kini selalu mutakhir: browser yang baru
+terdeteksi otomatis muncul tanpa perlu menyunting config secara manual.
+
+### Added
+
+- **Daftar *Browsers to watch* yang dinamis di Settings:** setiap halaman
+  Settings dibuka, aplikasi memindai ulang browser yang terinstall/terdeteksi.
+  Browser yang belum ada di config otomatis ditambahkan dalam keadaan
+  tercentang, lengkap dengan hint baru. Perubahan daftar ini hanya disimpan
+  ke `firemin.toml` saat **Save settings** diklik (**Cancel** tidak mengubah
+  apa pun). Browser lama yang sudah ada di config tidak diduplikasi dan
+  pengaturan per-browsernya tidak berubah.
+
+### Changed
+
+- Versi paket `0.2.2`; script installer disinkronkan.
+
 ## [0.2.1] - 2026-12-15
 
 Polish halaman Settings berdasarkan masukan pengguna: informasi versi,
