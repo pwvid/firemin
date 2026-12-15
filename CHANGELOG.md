@@ -7,10 +7,16 @@ mengikuti [Semantic Versioning](https://semver.org/).
 ## [0.2.1] - 2026-12-15
 
 Polish halaman Settings berdasarkan masukan pengguna: informasi versi,
-font yang lebih lembut, dan tombol Donate.
+font yang lebih lembut, tombol Donate, dan pilihan download saat cek update.
 
 ### Added
 
+- **Pilihan download sekarang atau nanti saat cek update manual:** bila
+  pengecekan manual (menu tray **Check for updates** atau tombol di Settings)
+  menemukan rilis baru, dialog menampilkan nama rilis serta versi saat ini →
+  terbaru. **Yes** langsung mengunduh installer (progres di status tray) lalu
+  menjalankannya; **No** menunda — menu **Install update** tetap aktif untuk
+  dipasang kapan saja. Pengecekan otomatis saat startup tetap tanpa dialog.
 - **Label versi** (`Version 0.2.1`) di header halaman Settings — diambil
   langsung dari versi paket, jadi selalu sinkron dengan rilis.
 - Tombol **Donate** di footer halaman Settings, membuka

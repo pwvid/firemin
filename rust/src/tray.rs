@@ -21,7 +21,8 @@ use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError, HANDLE, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, PM_REMOVE, WM_QUIT,
+    DispatchMessageW, MessageBoxW, PeekMessageW, TranslateMessage, IDYES, MB_ICONINFORMATION,
+    MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, PM_REMOVE, WM_QUIT,
 };
 
 struct SharedState {
@@ -56,6 +57,40 @@ impl SharedState {
     }
 }
 
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Ask the user whether to download the new version now. **Yes** starts the
+/// download right away; **No** just keeps the update available in the tray
+/// menu ("Install update") for later. Shown only for manual checks, so a
+/// background startup check never interrupts the user with a modal dialog.
+fn prompt_download_now(info: &UpdateInfo) -> bool {
+    let text = format!(
+        "{} is available.\n\n\
+         Your version: {}\n\
+         Latest version: {}\n\n\
+         Download the update now?\n\n\
+         Choose No if you want to update later. You can install it any time \
+         from the tray menu (\"Install update {}\").",
+        info.name,
+        updater::CURRENT_VERSION,
+        info.tag,
+        info.tag,
+    );
+    let caption = wide("Firemin update available");
+    let body = wide(&text);
+    let result = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    result == IDYES
+}
+
 /// Ask GitHub for the latest release on a helper thread; publish the result
 /// into the shared state (status line / install menu item).
 fn spawn_check(shared: Arc<SharedState>, manual: bool) {
@@ -70,18 +105,29 @@ fn spawn_check(shared: Arc<SharedState>, manual: bool) {
             shared.set_notice("Checking for updates…".to_string());
         }
         let result = updater::check_latest();
-        shared.checking.store(false, Ordering::Relaxed);
         match result {
             Ok(info) if updater::is_newer(updater::CURRENT_VERSION, &info.tag) => {
                 let tag = info.tag.clone();
+                let prompt_info = info.clone();
                 if let Ok(mut slot) = shared.update_info.lock() {
                     *slot = Some(info);
                 }
-                shared.set_notice(format!(
-                    "Update {tag} is available — open the tray menu to install it"
-                ));
+                // Manual check: tell the user right away and let them pick
+                // "download now" or "later". `checking` stays true while the
+                // prompt is up so a second click can't stack another dialog.
+                let download_now = manual && prompt_download_now(&prompt_info);
+                shared.checking.store(false, Ordering::Relaxed);
+                if download_now {
+                    shared.set_notice(format!("Downloading update {tag}…"));
+                    spawn_install(Arc::clone(&shared));
+                } else {
+                    shared.set_notice(format!(
+                        "Update {tag} is available — use \"Install update {tag}\" in the tray menu when you're ready"
+                    ));
+                }
             }
             Ok(_) => {
+                shared.checking.store(false, Ordering::Relaxed);
                 if let Ok(mut slot) = shared.update_info.lock() {
                     *slot = None;
                 }
@@ -93,6 +139,7 @@ fn spawn_check(shared: Arc<SharedState>, manual: bool) {
                 }
             }
             Err(e) => {
+                shared.checking.store(false, Ordering::Relaxed);
                 if manual {
                     shared.set_notice(format!("Update check failed: {e}"));
                 }
@@ -103,8 +150,9 @@ fn spawn_check(shared: Arc<SharedState>, manual: bool) {
 
 /// Download the update installer to a temp file (progress shown in the tray
 /// status), then launch it and shut this instance down so the installer can
-/// replace the running binaries. Nothing runs without this explicit call
-/// from the tray menu.
+/// replace the running binaries. Nothing runs without an explicit user
+/// choice: answering "Yes" to the update prompt, or clicking "Install
+/// update" in the tray menu.
 fn spawn_install(shared: Arc<SharedState>) {
     let info = shared
         .update_info

@@ -2,9 +2,10 @@
 //! dependency, so the binary stays small and the GNU toolchain builds it).
 //!
 //! Flow: query `repos/pwvid/firemin/releases/latest`, compare the tag with
-//! our own version, and — only after the user clicks "Install update" in the
-//! tray menu — download the `_Setup.exe` asset to a temp file. Installing is
-//! launched by the caller; nothing is executed silently here.
+//! our own version, and — only after the user agrees (answering "Yes" to the
+//! update prompt, or clicking "Install update" in the tray menu) — download
+//! the `_Setup.exe` asset to a temp file. Installing is launched by the
+//! caller; nothing is executed silently here.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -15,6 +16,7 @@ const LATEST_RELEASE_API: &str = "https://api.github.com/repos/pwvid/firemin/rel
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
     pub tag: String,
+    pub name: String,
     pub page_url: String,
     pub installer_url: Option<String>,
 }
@@ -86,8 +88,13 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         .ok_or_else(|| "no tag_name in GitHub response".to_string())?;
     let page_url = json_string_after(json, "html_url")
         .ok_or_else(|| "no html_url in GitHub response".to_string())?;
+    // The release title sits before the assets array in GitHub's payload;
+    // searching only that head avoids picking up an asset's own "name".
+    let head = json.split("\"assets\"").next().unwrap_or(json);
+    let name = json_string_after(head, "name").unwrap_or_else(|| tag.clone());
     Ok(UpdateInfo {
         tag,
+        name,
         page_url,
         installer_url: json_installer_url(json),
     })
@@ -273,6 +280,7 @@ mod tests {
     fn parses_latest_release_fixture() {
         let json = r#"{
             "tag_name": "v0.3.0",
+            "name": "Firemin 0.3.0 - New things",
             "html_url": "https://github.com/pwvid/firemin/releases/tag/v0.3.0",
             "assets": [
                 {"name": "notes.txt",
@@ -283,6 +291,7 @@ mod tests {
         }"#;
         let info = parse_latest_release(json).unwrap();
         assert_eq!(info.tag, "v0.3.0");
+        assert_eq!(info.name, "Firemin 0.3.0 - New things");
         assert_eq!(
             info.page_url,
             "https://github.com/pwvid/firemin/releases/tag/v0.3.0"

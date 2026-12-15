@@ -432,7 +432,7 @@ pub fn run_cli() {
         println!("current version: {}", updater::CURRENT_VERSION);
         match updater::check_latest() {
             Ok(info) => {
-                println!("latest release: {}", info.tag);
+                println!("latest release: {} ({})", info.tag, info.name);
                 if updater::is_newer(updater::CURRENT_VERSION, &info.tag) {
                     println!("update available: {}", info.page_url);
                     if let Some(u) = &info.installer_url {
