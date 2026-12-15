@@ -16,7 +16,7 @@
 | Bahasa | AutoIt3 (butuh runtime/script interpreter) | Rust native, binary mandiri ±0.7 MiB |
 | Cakupan browser | Fokus Firefox + proses pendukung manual | **Auto-detect semua**: Chrome, Edge, Firefox, Chromium, Brave, Opera, Vivaldi, Waterfox, LibreWolf, Zen — termasuk yang baru dibuka belakangan |
 | Penghitungan RAM | Satu proses saja (multi-process browser jadi undercount) | Menjumlahkan seluruh grup proses browser (anak + proses extended seperti `plugin-container.exe`), crashpad/updater dikecualikan |
-| UI | Jendela GUI penuh | **Tray-only** — ikon di system tray, menu: status RAM, Pause, Start with Windows, Trim now, Open config, Quit. Tanpa Electron/Tauri/WebView, jadi app-nya sendiri tidak makan RAM |
+| UI | Jendela GUI penuh | **Tray-only** — ikon di system tray, menu: status RAM, Settings…, Pause, Start with Windows, Trim now, Check for updates, Install update, Open config, Quit. Halaman Settings native monochrome. Tanpa Electron/Tauri/WebView, jadi app-nya sendiri tidak makan RAM |
 | RAM proses sendiri | Puluhan MiB (runtime AutoIt) | ±8 MiB working set, ±1.6 MiB private |
 | Config | `Firemin.ini` | `firemin.toml` di `%APPDATA%\Firemin\`, bisa import otomatis dari `Firemin.ini` lama |
 
@@ -86,6 +86,8 @@ Binary console `firemin-rs.exe` membawa semua mode; binary tray
 --interval <ms>           Interval tick (default: 1000)
 --threshold <mb>          Trim hanya bila total working set profil > nilai ini
 --autostart / --no-autostart   Aktifkan/nonaktifkan start otomatis Windows
+--settings                Buka halaman Settings visual saat tray mulai
+--check-update            Cek versi terbaru di GitHub Releases lalu keluar
 --import-legacy <ini>     Import setting dari Firemin.ini lama
 --init                    Buat config awal dari browser yang terdeteksi
 --config <path>           Path config (default %APPDATA%\Firemin\firemin.toml)
@@ -113,10 +115,12 @@ processes = ["plugin-container.exe"]
 
 ## Status proyek
 
-Versi **0.1.0** adalah MVP pertama rewrite ini: core trimming + CLI + tray +
-installer per-user, sudah teruji (unit test + uji end-to-end pada proses nyata).
-Belum ada: auto-update, halaman setting visual, code signing (warning
-SmartScreen mungkin muncul untuk exe installer). Lihat [CHANGELOG.md](CHANGELOG.md).
+Versi **0.2.0**: core trimming + CLI + tray + installer per-user + **halaman
+Settings visual monochrome** (native Win32, tanpa webview) + **auto-update**
+dari GitHub Releases (cek saat start / manual, unduh & jalankan installer
+lewat menu tray). Sudah teruji (unit test + uji end-to-end pada proses nyata).
+Belum ada: code signing (warning SmartScreen mungkin muncul untuk exe
+installer). Lihat [CHANGELOG.md](CHANGELOG.md).
 
 ## Lisensi
 

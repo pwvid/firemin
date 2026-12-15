@@ -1,44 +1,176 @@
 //! Tray-only MVP UI.
 //!
 //! Threading model: the trim loop runs on a worker thread (it only touches
-//! plain `std` sync primitives), while the tray icon, its menu, and the
-//! Windows message pump live on the main thread (muda menu items are
-//! `Rc`-based and must stay there). The worker publishes a one-line status
-//! string; the main thread polls it and updates the tooltip/menu text.
+//! plain `std` sync primitives plus the shared live `Config`), while the
+//! tray icon, its menu, the settings window, and the Windows message pump
+//! live on the main thread (muda menu items are `Rc`-based and must stay
+//! there). The worker publishes a one-line status string; the main thread
+//! polls it and updates the tooltip/menu text. Update checks and downloads
+//! run on short-lived helper threads and report back through the same
+//! shared state.
 
 use crate::config::Config;
+use crate::updater::{self, UpdateInfo};
 use crate::{evaluate, human, run_pass, Args};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::Foundation::{
-    GetLastError, SetLastError, HANDLE, ERROR_ALREADY_EXISTS,
-};
+use windows_sys::Win32::Foundation::{GetLastError, SetLastError, HANDLE, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, TranslateMessage, PM_REMOVE, WM_QUIT,
 };
 
-#[derive(Default)]
 struct SharedState {
-    paused: AtomicBool,
+    paused: Arc<AtomicBool>,
+    check_now: Arc<AtomicBool>,
     shutdown: AtomicBool,
     trim_now: AtomicBool,
+    open_settings: AtomicBool,
+    checking: AtomicBool,
+    /// -1 = idle, 0..=100 = download percentage, 101 = done (launching).
+    downloading: AtomicI32,
+    update_info: Mutex<Option<UpdateInfo>>,
+    notice: Mutex<Option<(String, Instant)>>,
     status: Mutex<String>,
 }
 
-/// Worker: snapshot -> evaluate -> maybe trim, publish status, sleep.
-fn worker(cfg: Config, args: Args, interval_ms: u64, shared: Arc<SharedState>) {
-    let mut tick: u64 = 0;
+impl SharedState {
+    fn set_notice(&self, msg: String) {
+        if let Ok(mut n) = self.notice.lock() {
+            *n = Some((msg, Instant::now()));
+        }
+    }
+
+    fn fresh_notice(&self) -> Option<String> {
+        let guard = self.notice.lock().ok()?;
+        let (text, at) = guard.as_ref()?;
+        if at.elapsed() < Duration::from_secs(10) {
+            Some(text.clone())
+        } else {
+            None
+        }
+    }
+}
+
+/// Ask GitHub for the latest release on a helper thread; publish the result
+/// into the shared state (status line / install menu item).
+fn spawn_check(shared: Arc<SharedState>, manual: bool) {
+    if shared.checking.swap(true, Ordering::Relaxed) {
+        if manual {
+            shared.set_notice("Already checking for updates…".to_string());
+        }
+        return;
+    }
+    std::thread::spawn(move || {
+        if manual {
+            shared.set_notice("Checking for updates…".to_string());
+        }
+        let result = updater::check_latest();
+        shared.checking.store(false, Ordering::Relaxed);
+        match result {
+            Ok(info) if updater::is_newer(updater::CURRENT_VERSION, &info.tag) => {
+                let tag = info.tag.clone();
+                if let Ok(mut slot) = shared.update_info.lock() {
+                    *slot = Some(info);
+                }
+                shared.set_notice(format!(
+                    "Update {tag} is available — open the tray menu to install it"
+                ));
+            }
+            Ok(_) => {
+                if let Ok(mut slot) = shared.update_info.lock() {
+                    *slot = None;
+                }
+                if manual {
+                    shared.set_notice(format!(
+                        "You're up to date (v{})",
+                        updater::CURRENT_VERSION
+                    ));
+                }
+            }
+            Err(e) => {
+                if manual {
+                    shared.set_notice(format!("Update check failed: {e}"));
+                }
+            }
+        }
+    });
+}
+
+/// Download the update installer to a temp file (progress shown in the tray
+/// status), then launch it and shut this instance down so the installer can
+/// replace the running binaries. Nothing runs without this explicit call
+/// from the tray menu.
+fn spawn_install(shared: Arc<SharedState>) {
+    let info = shared
+        .update_info
+        .lock()
+        .ok()
+        .and_then(|g| (*g).clone());
+    let Some(info) = info else { return };
+    let Some(url) = info.installer_url.clone() else {
+        // No downloadable asset: fall back to the release page.
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &info.page_url])
+            .spawn();
+        shared.set_notice("Opened the release page in your browser".to_string());
+        return;
+    };
+    if shared.downloading.load(Ordering::Relaxed) >= 0 {
+        return;
+    }
+    shared.downloading.store(0, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let dest = std::env::temp_dir().join(format!(
+            "Firemin_{}_Setup.exe",
+            info.tag.trim_start_matches('v')
+        ));
+        let progress_shared = Arc::clone(&shared);
+        let result = updater::download_to(&url, &dest.clone(), &mut |done, total| {
+            if total > 0 {
+                let pct = ((done * 100) / total).min(100) as i32;
+                progress_shared.downloading.store(pct, Ordering::Relaxed);
+            }
+        });
+        match result {
+            Ok(()) => {
+                shared.downloading.store(101, Ordering::Relaxed);
+                shared.set_notice("Launching the installer…".to_string());
+                match std::process::Command::new(&dest).spawn() {
+                    Ok(_) => {
+                        std::thread::sleep(Duration::from_millis(300));
+                        shared.shutdown.store(true, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        shared.downloading.store(-1, Ordering::Relaxed);
+                        shared.set_notice(format!("Could not launch the installer: {e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                shared.downloading.store(-1, Ordering::Relaxed);
+                shared.set_notice(format!("Update download failed: {e}"));
+            }
+        }
+    });
+}
+
+/// Worker: snapshot -> evaluate (live config) -> maybe trim, publish
+/// status, sleep. Settings-window edits apply from the next tick.
+fn worker(cfg: Arc<Mutex<Config>>, args: Args, shared: Arc<SharedState>) {
     while !shared.shutdown.load(Ordering::Relaxed) {
-        tick += 1;
         let paused = shared.paused.load(Ordering::Relaxed);
         let force = shared.trim_now.swap(false, Ordering::Relaxed);
+        let cfg_snap = cfg
+            .lock()
+            .map(|c| (*c).clone())
+            .unwrap_or_else(|p| (*p.into_inner()).clone());
         let procs = crate::snapshot();
-        let evals = evaluate(&cfg, &args, &procs);
+        let evals = evaluate(&cfg_snap, &args, &procs);
         let mut parts: Vec<String> = Vec::new();
         let mut total: u64 = 0;
         for ev in &evals {
@@ -47,12 +179,29 @@ fn worker(cfg: Config, args: Args, interval_ms: u64, shared: Arc<SharedState>) {
                 parts.push(format!("{} {}", ev.name, human(ev.working_set)));
             }
         }
-        let mut status = if parts.is_empty() {
+        let base = if parts.is_empty() {
             "no tracked browser running".to_string()
         } else {
             format!("{} — {} total", parts.join(", "), human(total))
         };
-        if paused && !force {
+        let downloading = shared.downloading.load(Ordering::Relaxed);
+        let mut status = if (0..=100).contains(&downloading) {
+            format!("Downloading update... {downloading}%")
+        } else if let Some(notice) = shared.fresh_notice() {
+            notice
+        } else {
+            let mut s = base;
+            if let Some(u) = shared
+                .update_info
+                .lock()
+                .ok()
+                .and_then(|g| (*g).clone())
+            {
+                s.push_str(&format!(" — update {} available", u.tag));
+            }
+            s
+        };
+        if paused && !force && downloading < 0 {
             status.push_str(" (paused)");
         }
         if let Ok(mut s) = shared.status.lock() {
@@ -61,8 +210,8 @@ fn worker(cfg: Config, args: Args, interval_ms: u64, shared: Arc<SharedState>) {
         if !paused || force {
             run_pass(&evals, args.dry_run, force, false);
         }
-        let _ = tick;
         // Sleep in small slices so Pause/Quit/Trim-now react quickly.
+        let interval_ms = cfg_snap.interval_ms.max(50);
         let mut slept = 0u64;
         while slept < interval_ms && !shared.shutdown.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
@@ -71,8 +220,9 @@ fn worker(cfg: Config, args: Args, interval_ms: u64, shared: Arc<SharedState>) {
     }
 }
 
-/// A tiny generated flame glyph (32x32 RGBA), no asset file needed.
-fn flame_icon() -> Result<Icon, String> {
+/// A tiny generated glyph (32x32 RGBA), monochrome dark/light gray on
+/// transparency so it reads well on any taskbar theme. No asset file needed.
+fn monochrome_glyph() -> Result<Icon, String> {
     const ART: [&str; 16] = [
         "................",
         ".......#........",
@@ -95,8 +245,8 @@ fn flame_icon() -> Result<Icon, String> {
     for (y, row) in ART.iter().enumerate() {
         for (x, ch) in row.chars().enumerate() {
             let (r, g, b, a): (u8, u8, u8, u8) = match ch {
-                '#' => (232, 93, 4, 255),
-                'o' => (255, 183, 3, 255),
+                '#' => (24, 24, 24, 255),
+                'o' => (128, 128, 128, 255),
                 _ => (0, 0, 0, 0),
             };
             for dy in 0..2 {
@@ -140,21 +290,45 @@ fn acquire_single_instance() -> Result<HANDLE, String> {
     Ok(h)
 }
 
-pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> Result<(), String> {
+pub fn run(
+    mut cfg: Config,
+    args: Args,
+    config_path: PathBuf,
+    interval_ms: u64,
+    open_settings_initial: bool,
+) -> Result<(), String> {
     // One tray instance at a time; handle lives until run() returns.
     let _instance = acquire_single_instance()?;
 
+    // `--interval` is resolved by the caller; store it into the live config
+    // so the worker (and the settings window) share a single source.
+    cfg.interval_ms = interval_ms;
+    let cfg_shared = Arc::new(Mutex::new(cfg));
+    let paused_arc = Arc::new(AtomicBool::new(false));
+    let check_arc = Arc::new(AtomicBool::new(false));
+
     let shared = Arc::new(SharedState {
+        paused: Arc::clone(&paused_arc),
+        check_now: Arc::clone(&check_arc),
+        shutdown: AtomicBool::new(false),
+        trim_now: AtomicBool::new(false),
+        open_settings: AtomicBool::new(open_settings_initial),
+        checking: AtomicBool::new(false),
+        downloading: AtomicI32::new(-1),
+        update_info: Mutex::new(None),
+        notice: Mutex::new(None),
         status: Mutex::new("starting…".to_string()),
-        ..Default::default()
     });
 
     let status_item = MenuItem::with_id("status", "Firemin starting…", false, None);
+    let settings_item = MenuItem::with_id("settings", "Settings…", true, None);
     let pause_item = CheckMenuItem::with_id("pause", "Pause trimming", true, false, None);
     let mut autostart_on = crate::autostart::is_enabled();
     let autostart_item =
         CheckMenuItem::with_id("autostart", "Start with Windows", true, autostart_on, None);
     let trim_item = MenuItem::with_id("trim_now", "Trim now", true, None);
+    let check_item = MenuItem::with_id("check_updates", "Check for updates", true, None);
+    let install_item = MenuItem::with_id("install_update", "Install update", false, None);
     let config_item = MenuItem::with_id("open_config", "Open config file", true, None);
     let quit_item = MenuItem::with_id("quit", "Quit", true, None);
 
@@ -163,13 +337,23 @@ pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> R
         .map_err(|e| format!("menu: {e}"))?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|e| format!("menu: {e}"))?;
+    menu.append(&settings_item)
+        .map_err(|e| format!("menu: {e}"))?;
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|e| format!("menu: {e}"))?;
     menu.append(&pause_item).map_err(|e| format!("menu: {e}"))?;
     menu.append(&autostart_item)
         .map_err(|e| format!("menu: {e}"))?;
     menu.append(&trim_item).map_err(|e| format!("menu: {e}"))?;
-    menu.append(&config_item)
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(|e| format!("menu: {e}"))?;
+    menu.append(&check_item)
+        .map_err(|e| format!("menu: {e}"))?;
+    menu.append(&install_item)
         .map_err(|e| format!("menu: {e}"))?;
     menu.append(&PredefinedMenuItem::separator())
+        .map_err(|e| format!("menu: {e}"))?;
+    menu.append(&config_item)
         .map_err(|e| format!("menu: {e}"))?;
     menu.append(&quit_item).map_err(|e| format!("menu: {e}"))?;
 
@@ -177,26 +361,47 @@ pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> R
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(true)
         .with_tooltip("Firemin")
-        .with_icon(flame_icon()?)
+        .with_icon(monochrome_glyph()?)
         .build()
         .map_err(|e| format!("tray icon: {e}"))?;
 
     let worker_shared = Arc::clone(&shared);
-    std::thread::spawn(move || worker(cfg, args, interval_ms, worker_shared));
+    let worker_cfg = Arc::clone(&cfg_shared);
+    std::thread::spawn(move || worker(worker_cfg, args, worker_shared));
 
-    let status_id = status_item.id().clone();
+    // Automatic update check a few seconds after startup (unless disabled).
+    let auto_check = cfg_shared
+        .lock()
+        .map(|c| c.check_updates)
+        .unwrap_or(true);
+    if auto_check {
+        let s = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            spawn_check(s, false);
+        });
+    }
+
+    let settings_id = settings_item.id().clone();
     let pause_id = pause_item.id().clone();
     let autostart_id = autostart_item.id().clone();
     let trim_id = trim_item.id().clone();
+    let check_id = check_item.id().clone();
+    let install_id = install_item.id().clone();
     let config_id = config_item.id().clone();
     let quit_id = quit_item.id().clone();
 
     let mut last_status = String::new();
+    let mut last_install_text = String::new();
+    let mut last_install_enabled = false;
+    let mut last_paused_shown = false;
+    let mut last_registry_sync = Instant::now();
     let mut quit = false;
     let mut msg: windows_sys::Win32::UI::WindowsAndMessaging::MSG = unsafe { std::mem::zeroed() };
 
     while !quit {
-        // Pump Windows messages (tray-icon needs a running event loop).
+        // Pump Windows messages (tray-icon and the settings window need a
+        // running event loop on this thread).
         unsafe {
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
@@ -207,8 +412,22 @@ pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> R
                 DispatchMessageW(&msg);
             }
         }
-        if quit {
+        if quit || shared.shutdown.load(Ordering::Relaxed) {
             break;
+        }
+
+        // Settings window requested (tray menu, --settings flag).
+        if shared.open_settings.swap(false, Ordering::Relaxed) {
+            let _ = crate::settings_ui::open(
+                Arc::clone(&cfg_shared),
+                config_path.clone(),
+                Arc::clone(&paused_arc),
+                Arc::clone(&check_arc),
+            );
+        }
+        // "Check for updates now" pressed inside the settings window.
+        if shared.check_now.swap(false, Ordering::Relaxed) {
+            spawn_check(Arc::clone(&shared), true);
         }
 
         // Double-click on the tray icon = trim now.
@@ -221,10 +440,13 @@ pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> R
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             if ev.id == quit_id {
                 quit = true;
+            } else if ev.id == settings_id {
+                shared.open_settings.store(true, Ordering::Relaxed);
             } else if ev.id == pause_id {
                 let now = !shared.paused.load(Ordering::Relaxed);
                 shared.paused.store(now, Ordering::Relaxed);
                 pause_item.set_checked(now);
+                last_paused_shown = now;
             } else if ev.id == autostart_id {
                 let want = !autostart_on;
                 match crate::autostart::set_enabled(want, None) {
@@ -236,12 +458,15 @@ pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> R
                 }
             } else if ev.id == trim_id {
                 shared.trim_now.store(true, Ordering::Relaxed);
+            } else if ev.id == check_id {
+                spawn_check(Arc::clone(&shared), true);
+            } else if ev.id == install_id {
+                spawn_install(Arc::clone(&shared));
             } else if ev.id == config_id {
                 let _ = std::process::Command::new("notepad.exe")
                     .arg(&config_path)
                     .spawn();
             }
-            let _ = &status_id;
         }
 
         // Reflect worker status into tooltip + disabled status menu item.
@@ -259,6 +484,40 @@ pub fn run(cfg: Config, args: Args, config_path: PathBuf, interval_ms: u64) -> R
             )));
             status_item.set_text(format!("{status}{suffix}").replace('&', "&&"));
             last_status = status;
+        }
+
+        // Keep the Pause checkmark in sync when the settings window changed it.
+        let paused_now = shared.paused.load(Ordering::Relaxed);
+        if paused_now != last_paused_shown {
+            pause_item.set_checked(paused_now);
+            last_paused_shown = paused_now;
+        }
+
+        // Keep the Start-with-Windows checkmark in sync (settings window).
+        if last_registry_sync.elapsed() >= Duration::from_secs(1) {
+            let current = crate::autostart::is_enabled();
+            if current != autostart_on {
+                autostart_on = current;
+                autostart_item.set_checked(current);
+            }
+            last_registry_sync = Instant::now();
+        }
+
+        // Enable/label the Install-update item when an update is available.
+        let upd = shared
+            .update_info
+            .lock()
+            .ok()
+            .and_then(|g| (*g).clone());
+        let (install_text, install_enabled) = match &upd {
+            Some(u) => (format!("Install update {}", u.tag), true),
+            None => ("Install update".to_string(), false),
+        };
+        if install_text != last_install_text || install_enabled != last_install_enabled {
+            install_item.set_text(install_text.replace('&', "&&"));
+            install_item.set_enabled(install_enabled);
+            last_install_text = install_text;
+            last_install_enabled = install_enabled;
         }
 
         std::thread::sleep(Duration::from_millis(30));

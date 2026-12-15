@@ -4,6 +4,32 @@ Semua perubahan penting proyek ini dicatat di file ini.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/), dan versi
 mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-15
+
+Update adalah **rewrite Rust**-nya: halaman Settings visual + auto-update,
+tetap ringan dan monochrome.
+
+### Added
+
+- **Halaman Settings visual** (menu tray **Settings…**, atau flag `--settings`):
+  jendela native Windows (bukan webview/Electron) dengan warna sistem default
+  (monochrome): grup *Trimming* (interval dalam detik + hint sederhana,
+  threshold MB, daftar extended processes), grup *Browsers to watch*
+  (checkbox per browser), grup *Startup and updates* (Start with Windows,
+  Pause, cek update). Tombol **Save settings** menyimpan ke `firemin.toml`;
+  **Cancel** tidak mengubah apa pun.
+- **Auto-update dari GitHub Releases** (`pwvid/firemin`): tray mengecek versi
+  terbaru beberapa detik setelah start (bisa dimatikan di Settings /
+  `check_updates = false` di config) dan lewat menu **Check for updates**.
+  Bila ada versi baru, menu **Install update** aktif — klik untuk mengunduh
+  installer ke folder temp (progres tampil di status tray) lalu menjalankannya.
+  Tidak ada instalasi diam-diam. Cek manual dari CLI: `--check-update`.
+- Ikon tray kini **monochrome** (hitam + abu-abu).
+
+### Changed
+
+- Versi paket `0.2.0`; script installer disinkronkan.
+
 ## [0.1.0] - 2026-12-15
 
 Rilis pertama **rewrite Rust** dari Firemin lama (AutoIt, 2018). Tujuan sama

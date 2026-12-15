@@ -26,6 +26,8 @@ pub struct Config {
     pub threshold_mb: u64,
     pub browsers: Vec<BrowserCfg>,
     pub extended_processes: Vec<String>,
+    /// Automatically check GitHub Releases for a newer version at startup.
+    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -35,6 +37,7 @@ impl Default for Config {
             threshold_mb: 256,
             browsers: Vec::new(),
             extended_processes: vec!["plugin-container.exe".to_string()],
+            check_updates: true,
         }
     }
 }
@@ -142,6 +145,9 @@ impl Config {
                             cfg.threshold_mb = n;
                         }
                     }
+                    "check_updates" => {
+                        cfg.check_updates = value == "true" || value == "1";
+                    }
                     _ => {}
                 },
                 Mode::Browser(i) => {
@@ -169,7 +175,8 @@ impl Config {
         let mut s = String::new();
         s.push_str("# Firemin (Rust rewrite) configuration.\n");
         s.push_str(&format!("interval_ms = {}\n", self.interval_ms));
-        s.push_str(&format!("threshold_mb = {}\n\n", self.threshold_mb));
+        s.push_str(&format!("threshold_mb = {}\n", self.threshold_mb));
+        s.push_str(&format!("check_updates = {}\n\n", self.check_updates));
         for b in &self.browsers {
             s.push_str("[[browser]]\n");
             s.push_str(&format!("name = \"{}\"\n", escape(&b.name)));
@@ -268,6 +275,7 @@ mod tests {
                 "plugin-container.exe".to_string(),
                 "helper.exe".to_string(),
             ],
+            check_updates: false,
         };
         let parsed = Config::parse(&cfg.to_toml());
         assert_eq!(parsed, cfg);

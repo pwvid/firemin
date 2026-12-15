@@ -12,7 +12,9 @@ mod autostart;
 mod config;
 mod detect;
 mod processes;
+mod settings_ui;
 mod tray;
+mod updater;
 
 use config::{BrowserCfg, Config};
 use detect::{DetectedBrowser, group_processes};
@@ -41,6 +43,8 @@ OPTIONS:
   --force                With --init: overwrite an existing config
   --tray                 Run in the system tray (default when no other mode is given)
   --console              Run the foreground trim loop in the console until Ctrl+C
+  --settings             Open the visual settings window at startup (tray mode)
+  --check-update         Check GitHub Releases for a newer version, then exit
   --autostart            Start with Windows at logon (per-user, no admin), then exit
   --no-autostart         Remove the Start-with-Windows entry, then exit
   -v, --verbose          Show per-process details
@@ -68,6 +72,8 @@ struct Args {
     force: bool,
     tray: bool,
     console: bool,
+    settings: bool,
+    check_update: bool,
     autostart: bool,
     no_autostart: bool,
 }
@@ -85,6 +91,8 @@ fn parse_args() -> Result<Args, String> {
             "--force" => a.force = true,
             "--tray" => a.tray = true,
             "--console" => a.console = true,
+            "--settings" => a.settings = true,
+            "--check-update" => a.check_update = true,
             "--autostart" => a.autostart = true,
             "--no-autostart" => a.no_autostart = true,
             "--browser" => {
@@ -149,7 +157,7 @@ fn default_config_path() -> PathBuf {
     exe_dir_config.unwrap_or_else(|| PathBuf::from("firemin.toml"))
 }
 
-fn save_config(path: &Path, cfg: &Config, explicit: bool) -> Result<PathBuf, String> {
+pub(crate) fn save_config(path: &Path, cfg: &Config, explicit: bool) -> Result<PathBuf, String> {
     match std::fs::write(path, cfg.to_toml()) {
         Ok(()) => Ok(path.to_path_buf()),
         Err(e) if !explicit => {
@@ -386,7 +394,8 @@ pub fn run_tray_only() {
     let mut cfg = load_config_initial(&config_path);
     ensure_first_run_config(&config_path, &mut cfg, explicit);
     let interval_ms = args.interval_ms.unwrap_or(cfg.interval_ms).max(50);
-    let _ = tray::run(cfg, args, config_path, interval_ms);
+    let open_settings = args.settings;
+    let _ = tray::run(cfg, args, config_path, interval_ms, open_settings);
 }
 
 /// Entry point for the console `firemin-rs` binary.
@@ -412,6 +421,29 @@ pub fn run_cli() {
             ),
             Err(e) => {
                 eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // --check-update: ask GitHub Releases for the latest version, then exit.
+    if args.check_update {
+        println!("current version: {}", updater::CURRENT_VERSION);
+        match updater::check_latest() {
+            Ok(info) => {
+                println!("latest release: {}", info.tag);
+                if updater::is_newer(updater::CURRENT_VERSION, &info.tag) {
+                    println!("update available: {}", info.page_url);
+                    if let Some(u) = &info.installer_url {
+                        println!("installer: {u}");
+                    }
+                } else {
+                    println!("you are up to date");
+                }
+            }
+            Err(e) => {
+                eprintln!("update check failed: {e}");
                 std::process::exit(1);
             }
         }
@@ -510,7 +542,8 @@ pub fn run_cli() {
     // run without --tray) keeps the foreground loop below.
     let use_console = args.console || (args.duration.is_some() && !args.tray);
     if !use_console {
-        if let Err(e) = tray::run(cfg, args, config_path, interval_ms) {
+        let open_settings = args.settings;
+        if let Err(e) = tray::run(cfg, args, config_path, interval_ms, open_settings) {
             eprintln!("error: {e}");
             std::process::exit(1);
         }

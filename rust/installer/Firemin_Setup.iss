@@ -21,7 +21,7 @@
 #endif
 
 ; Keep in sync with version in ..\Cargo.toml
-#define app_version   "0.1.0"
+#define app_version   "0.2.0"
 #define app_name      "Firemin"
 #define app_copyright "Copyright (c) 2026 pingwave.id. MIT License."
 
