@@ -16,7 +16,7 @@
 | Bahasa | AutoIt3 (butuh runtime/script interpreter) | Rust native, binary mandiri ±0.7 MiB |
 | Cakupan browser | Fokus Firefox + proses pendukung manual | **Auto-detect semua**: Chrome, Edge, Firefox, Chromium, Brave, Opera, Vivaldi, Waterfox, LibreWolf, Zen — termasuk yang baru dibuka belakangan |
 | Penghitungan RAM | Satu proses saja (multi-process browser jadi undercount) | Menjumlahkan seluruh grup proses browser (anak + proses extended seperti `plugin-container.exe`), crashpad/updater dikecualikan |
-| UI | Jendela GUI penuh | **Tray-only** — ikon di system tray, menu: status RAM, Settings…, Pause, Start with Windows, Trim now, Check for updates, Install update, Open config, Quit. Halaman Settings native monochrome. Tanpa Electron/Tauri/WebView, jadi app-nya sendiri tidak makan RAM |
+| UI | Jendela GUI penuh | **Tray-only** — ikon di system tray, menu: status RAM, Settings…, Pause, Start with Windows, Trim now, Check for updates, Install update, Quit. Halaman Settings native monochrome (font Segoe UI, label versi, tombol Open config file & Donate). Tanpa Electron/Tauri/WebView, jadi app-nya sendiri tidak makan RAM |
 | RAM proses sendiri | Puluhan MiB (runtime AutoIt) | ±8 MiB working set, ±1.6 MiB private |
 | Config | `Firemin.ini` | `firemin.toml` di `%APPDATA%\Firemin\`, bisa import otomatis dari `Firemin.ini` lama |
 
@@ -115,8 +115,9 @@ processes = ["plugin-container.exe"]
 
 ## Status proyek
 
-Versi **0.2.0**: core trimming + CLI + tray + installer per-user + **halaman
-Settings visual monochrome** (native Win32, tanpa webview) + **auto-update**
+Versi **0.2.1**: core trimming + CLI + tray + installer per-user + **halaman
+Settings visual monochrome** (native Win32, tanpa webview; font Segoe UI,
+label versi, tombol Open config & Donate) + **auto-update**
 dari GitHub Releases (cek saat start / manual, unduh & jalankan installer
 lewat menu tray). Sudah teruji (unit test + uji end-to-end pada proses nyata).
 Belum ada: code signing (warning SmartScreen mungkin muncul untuk exe

@@ -11,9 +11,9 @@ use crate::config::Config;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_BTNFACE};
+use windows_sys::Win32::Graphics::Gdi::{CreateFontW, GetSysColorBrush, HFONT, COLOR_BTNFACE, FW_NORMAL};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // Child-control styles (classic Win32 values, kept as literals so the intent
@@ -34,6 +34,10 @@ const BM_SETCHECK: u32 = 0x00F1;
 const ID_SAVE: usize = 1001;
 const ID_CANCEL: usize = 1002;
 const ID_CHECK_UPDATES: usize = 1003;
+const ID_OPEN_CONFIG: usize = 1004;
+const ID_DONATE: usize = 1005;
+
+const DONATE_URL: &str = "https://saweria.co/latiefahmad";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -82,6 +86,20 @@ fn null_hwnd() -> HWND {
     std::ptr::null_mut()
 }
 
+/// Soft modern UI font (Segoe UI, 9pt at 96 DPI) shared by every control,
+/// instead of the default raster-ish GUI font that looks DOS-era. Created
+/// once and intentionally never deleted (the window is short-lived UI).
+fn ui_font() -> HFONT {
+    // HFONT is a raw pointer (not Sync), so the static holds its address.
+    static FONT: OnceLock<usize> = OnceLock::new();
+    let addr = *FONT.get_or_init(|| unsafe {
+        let face = wide("Segoe UI");
+        // cheight -12 = 9pt at 96 DPI; charset 1 = DEFAULT_CHARSET.
+        CreateFontW(-12, 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, 1, 0, 0, 0, 0, face.as_ptr()) as usize
+    });
+    addr as HFONT
+}
+
 #[allow(clippy::too_many_arguments)]
 fn control(
     class: &str,
@@ -96,7 +114,7 @@ fn control(
 ) -> HWND {
     let class_w = wide(class);
     let text_w = wide(text);
-    unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             0,
             class_w.as_ptr(),
@@ -111,7 +129,13 @@ fn control(
             std::ptr::null_mut(),
             std::ptr::null(),
         )
+    };
+    if !hwnd.is_null() {
+        unsafe {
+            SendMessageW(hwnd, WM_SETFONT, ui_font() as WPARAM, 1);
+        }
     }
+    hwnd
 }
 
 fn set_text(hwnd: HWND, text: &str) {
@@ -217,6 +241,26 @@ fn snapshot_ctx() -> Option<CmdCtx> {
     })
 }
 
+fn open_config_file(ctx: &CmdCtx) {
+    if let Err(e) = std::process::Command::new("notepad.exe")
+        .arg(&ctx.config_path)
+        .spawn()
+    {
+        warn(ctx.hwnd, &format!("Could not open config file:\n{e}"));
+    }
+}
+
+fn open_donate(ctx: &CmdCtx) {
+    // Same shell handler the updater uses as its browser fallback; keeps us
+    // free of an extra Win32 feature for a single URL open.
+    if let Err(e) = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", DONATE_URL])
+        .spawn()
+    {
+        warn(ctx.hwnd, &format!("Could not open the donation page:\n{e}"));
+    }
+}
+
 fn handle_save(ctx: &CmdCtx) {
     let Some(interval_ms) = parse_secs(&get_text(ctx.interval_edit)) else {
         warn(
@@ -295,13 +339,20 @@ unsafe extern "system" fn window_proc(
         }
         WM_COMMAND => {
             let id = (wp & 0xFFFF) as usize;
-            if id == ID_SAVE || id == ID_CANCEL || id == ID_CHECK_UPDATES {
+            if id == ID_SAVE
+                || id == ID_CANCEL
+                || id == ID_CHECK_UPDATES
+                || id == ID_OPEN_CONFIG
+                || id == ID_DONATE
+            {
                 if let Some(ctx) = snapshot_ctx() {
                     match id {
                         ID_SAVE => handle_save(&ctx),
                         ID_CANCEL => {
                             DestroyWindow(ctx.hwnd);
                         }
+                        ID_OPEN_CONFIG => open_config_file(&ctx),
+                        ID_DONATE => open_donate(&ctx),
                         _ => {
                             ctx.check_now.store(true, Ordering::Relaxed);
                         }
@@ -434,6 +485,17 @@ pub fn open(
     let child = WS_CHILD | WS_VISIBLE;
     let plain = child | WS_TABSTOP;
     control("STATIC", "Firemin Settings", child, 20, 14, 300, 22, hwnd, 0);
+    control(
+        "STATIC",
+        &format!("Version {}", crate::updater::CURRENT_VERSION),
+        child,
+        404,
+        14,
+        140,
+        22,
+        hwnd,
+        0,
+    );
     control(
         "STATIC",
         "Changes apply when you click Save settings.",
@@ -628,6 +690,18 @@ pub fn open(
     );
 
     // --- Buttons ------------------------------------------------------------
+    control(
+        "BUTTON",
+        "Open config file",
+        plain,
+        16,
+        buttons_y,
+        152,
+        30,
+        hwnd,
+        ID_OPEN_CONFIG,
+    );
+    control("BUTTON", "Donate", plain, 176, buttons_y, 88, 30, hwnd, ID_DONATE);
     control("BUTTON", "Cancel", plain, 328, buttons_y, 88, 30, hwnd, ID_CANCEL);
     control(
         "BUTTON",

@@ -4,6 +4,27 @@ Semua perubahan penting proyek ini dicatat di file ini.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/), dan versi
 mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-15
+
+Polish halaman Settings berdasarkan masukan pengguna: informasi versi,
+font yang lebih lembut, dan tombol Donate.
+
+### Added
+
+- **Label versi** (`Version 0.2.1`) di header halaman Settings — diambil
+  langsung dari versi paket, jadi selalu sinkron dengan rilis.
+- Tombol **Donate** di footer halaman Settings, membuka
+  https://saweria.co/latiefahmad di browser.
+- **Font Segoe UI 9pt** di seluruh kontrol halaman Settings (sebelumnya
+  memakai font raster bawaan kontrol Windows yang terlihat seperti era DOS).
+
+### Changed
+
+- Menu **Open config file** dipindah dari menu tray ke footer halaman
+  Settings (di samping tombol Donate); menu tray tidak lagi memuat item
+  tersebut.
+- Versi paket `0.2.1`; script installer disinkronkan.
+
 ## [0.2.0] - 2026-12-15
 
 Update adalah **rewrite Rust**-nya: halaman Settings visual + auto-update,

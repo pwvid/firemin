@@ -421,7 +421,6 @@ pub fn run(
     let trim_item = MenuItem::with_id("trim_now", "Trim now", true, None);
     let check_item = MenuItem::with_id("check_updates", "Check for updates", true, None);
     let install_item = MenuItem::with_id("install_update", "Install update", false, None);
-    let config_item = MenuItem::with_id("open_config", "Open config file", true, None);
     let quit_item = MenuItem::with_id("quit", "Quit", true, None);
 
     let menu = Menu::new();
@@ -444,8 +443,6 @@ pub fn run(
     menu.append(&install_item)
         .map_err(|e| format!("menu: {e}"))?;
     menu.append(&PredefinedMenuItem::separator())
-        .map_err(|e| format!("menu: {e}"))?;
-    menu.append(&config_item)
         .map_err(|e| format!("menu: {e}"))?;
     menu.append(&quit_item).map_err(|e| format!("menu: {e}"))?;
 
@@ -480,7 +477,6 @@ pub fn run(
     let trim_id = trim_item.id().clone();
     let check_id = check_item.id().clone();
     let install_id = install_item.id().clone();
-    let config_id = config_item.id().clone();
     let quit_id = quit_item.id().clone();
 
     let mut last_status = String::new();
@@ -554,10 +550,6 @@ pub fn run(
                 spawn_check(Arc::clone(&shared), true);
             } else if ev.id == install_id {
                 spawn_install(Arc::clone(&shared));
-            } else if ev.id == config_id {
-                let _ = std::process::Command::new("notepad.exe")
-                    .arg(&config_path)
-                    .spawn();
             }
         }
 
