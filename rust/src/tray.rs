@@ -220,8 +220,100 @@ fn worker(cfg: Arc<Mutex<Config>>, args: Args, shared: Arc<SharedState>) {
     }
 }
 
-/// A tiny generated glyph (32x32 RGBA), monochrome dark/light gray on
-/// transparency so it reads well on any taskbar theme. No asset file needed.
+/// The same `.ico` the desktop/Start-menu shortcuts use, embedded so the
+/// tray icon matches them exactly. Decoded once at startup.
+const FIREMIN_ICO: &[u8] = include_bytes!("../../Themes/Icons/Firemin.ico");
+
+fn u16le(d: &[u8], off: usize) -> Option<u16> {
+    d.get(off..off + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn u32le(d: &[u8], off: usize) -> Option<u32> {
+    d.get(off..off + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn i32le(d: &[u8], off: usize) -> Option<i32> {
+    u32le(d, off).map(|v| v as i32)
+}
+
+/// Decode the largest 32-bpp BMP entry (<= 48 px) of an ICO into RGBA.
+/// ICO bitmaps are stored bottom-up with a doubled height (XOR + AND mask).
+fn decode_ico_rgba(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    if u16le(data, 0)? != 0 || u16le(data, 2)? != 1 {
+        return None;
+    }
+    let count = u16le(data, 4)? as usize;
+    // Prefer the largest entry <= 32 px (standard tray size), else the
+    // smallest one above it (<= 48 px).
+    let mut best_le: Option<(u32, usize)> = None;
+    let mut best_gt: Option<(u32, usize)> = None;
+    for i in 0..count {
+        let e = 6 + i * 16;
+        let wb = *data.get(e)?;
+        let w = if wb == 0 { 256 } else { wb as u32 };
+        let bpp = u16le(data, e + 6)?;
+        let off = u32le(data, e + 12)? as usize;
+        if bpp != 32 || w > 48 {
+            continue;
+        }
+        if w <= 32 {
+            if best_le.map_or(true, |(bw, _)| w > bw) {
+                best_le = Some((w, off));
+            }
+        } else if best_gt.map_or(true, |(bw, _)| w < bw) {
+            best_gt = Some((w, off));
+        }
+    }
+    let (_, off) = best_le.or(best_gt)?;
+    let bi_w = i32le(data, off + 4)?;
+    let bi_h = i32le(data, off + 8)?;
+    if u16le(data, off + 14)? != 32 || u32le(data, off + 16)? != 0 || bi_w <= 0 || bi_h <= 0 {
+        return None;
+    }
+    let w = bi_w as u32;
+    let h = (bi_h / 2) as u32;
+    let xor = off + 40;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let src_y = h - 1 - y;
+        for x in 0..w {
+            let s = xor + ((src_y * w + x) * 4) as usize;
+            let px = data.get(s..s + 4)?;
+            let d = ((y * w + x) * 4) as usize;
+            rgba[d] = px[2];
+            rgba[d + 1] = px[1];
+            rgba[d + 2] = px[0];
+            rgba[d + 3] = px[3];
+        }
+    }
+    Some((rgba, w, h))
+}
+
+fn tray_icon() -> Result<Icon, String> {
+    if let Some((rgba, w, h)) = decode_ico_rgba(FIREMIN_ICO) {
+        if let Ok(icon) = Icon::from_rgba(rgba, w, h) {
+            return Ok(icon);
+        }
+    }
+    monochrome_glyph()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_ico_decodes_to_32x32() {
+        let (rgba, w, h) = decode_ico_rgba(FIREMIN_ICO).expect("ico decode");
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        assert!(rgba.iter().skip(3).step_by(4).any(|&a| a > 0));
+    }
+}
+
+/// Fallback glyph (32x32 RGBA), used only if the embedded ICO cannot be
+/// decoded for some reason.
 fn monochrome_glyph() -> Result<Icon, String> {
     const ART: [&str; 16] = [
         "................",
@@ -361,7 +453,7 @@ pub fn run(
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(true)
         .with_tooltip("Firemin")
-        .with_icon(monochrome_glyph()?)
+        .with_icon(tray_icon()?)
         .build()
         .map_err(|e| format!("tray icon: {e}"))?;
 

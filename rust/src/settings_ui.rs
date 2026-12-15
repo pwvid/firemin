@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_BTNFACE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -34,8 +34,6 @@ const BM_SETCHECK: u32 = 0x00F1;
 const ID_SAVE: usize = 1001;
 const ID_CANCEL: usize = 1002;
 const ID_CHECK_UPDATES: usize = 1003;
-
-const CW_USEDEFAULT: i32 = -2147483648;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -348,9 +346,14 @@ pub fn open(
     let browsers_h = 54 + (n_browsers.max(1) as i32) * 24;
     let browsers_y = 278;
     let updates_y = browsers_y + browsers_h + 14;
-    let updates_h = 124;
-    let buttons_y = updates_y + updates_h + 14;
-    let total_h = buttons_y + 46;
+    let updates_h = 108;
+    let buttons_y = updates_y + updates_h + 10;
+    // Desired *client* size; converted to an outer size below (the old code
+    // passed the client height as the window height, so the title bar ate
+    // ~22 px and the Cancel/Save buttons were clipped at the bottom). The
+    // generous bottom margin absorbs any remaining frame/DPI discrepancy.
+    let client_w = 560;
+    let client_h = buttons_y + 78;
 
     let initial = Box::new(WinState {
         hwnd: null_hwnd(),
@@ -370,16 +373,45 @@ pub fn open(
 
     let class_w = wide("FireminSettingsWindow");
     let title_w = wide("Firemin Settings");
+    // Convert the desired client size to the outer window size (caption +
+    // borders included) and center the window in the work area, so it can
+    // never open partly off-screen (taskbar side included).
+    let style: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    let mut outer = RECT {
+        left: 0,
+        top: 0,
+        right: client_w,
+        bottom: client_h,
+    };
+    unsafe { AdjustWindowRectEx(&mut outer, style, 0, 0) };
+    let outer_w = (outer.right - outer.left).max(client_w);
+    let outer_h = (outer.bottom - outer.top).max(client_h);
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1024,
+        bottom: 768,
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut work as *mut RECT as *mut core::ffi::c_void,
+            0,
+        );
+    }
+    let win_x = work.left + ((work.right - work.left - outer_w).max(0)) / 2;
+    let win_y = work.top + ((work.bottom - work.top - outer_h).max(0)) / 2;
     let hwnd = unsafe {
         CreateWindowExW(
             0,
             class_w.as_ptr(),
             title_w.as_ptr(),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            560,
-            total_h,
+            style,
+            win_x,
+            win_y,
+            outer_w,
+            outer_h,
             null_hwnd(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),

@@ -24,11 +24,19 @@ tetap ringan dan monochrome.
   Bila ada versi baru, menu **Install update** aktif — klik untuk mengunduh
   installer ke folder temp (progres tampil di status tray) lalu menjalankannya.
   Tidak ada instalasi diam-diam. Cek manual dari CLI: `--check-update`.
-- Ikon tray kini **monochrome** (hitam + abu-abu).
+- Ikon tray disamakan dengan ikon shortcut desktop/Start menu (file
+  `Firemin.ico` yang sama, di-embed ke binary dan didekode saat startup).
 
 ### Changed
 
 - Versi paket `0.2.0`; script installer disinkronkan.
+
+### Fixed
+
+- Tombol **Cancel**/**Save settings** di halaman Settings tidak lagi
+  terpotong di tepi bawah layar: ukuran window kini dikonversi dari client
+  area ke ukuran window sebenarnya (`AdjustWindowRectEx`) dan window
+  diposisikan di tengah area kerja layar.
 
 ## [0.1.0] - 2026-12-15
 
